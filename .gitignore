@@ -1,35 +1,5 @@
-# OS / editors
-.DS_Store
-Thumbs.db
-*.swp
-*.swo
-.idea/
-.vscode/
-*.code-workspace
-
-# Node / Next
-node_modules/
-.next/
-.next/cache/
-.next/static/
-dist/
-build/
-out/
-coverage/
-*.log
-npm-debug.log*
-
-# Tailwind / PostCSS artifacts
-.pnp.*
-.yarn/
-.pnpm-store/
-.yarn-cache/
-
-# Env & secrets
+﻿node_modules
+.next
+.env.local
 .env
-.env.*
-!.env.example
-!.env.local
-
-# Misc
-.trash/
+.DS_Store
