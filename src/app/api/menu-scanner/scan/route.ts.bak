@@ -1,0 +1,54 @@
+﻿// src/app/api/menu/scan/route.ts
+import { NextRequest, NextResponse } from "next/server";
+import { gemini } from "@/lib/gemini";
+import { getProfileContext, renderProfileHeader } from "@/lib/profile/context";
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const image = body?.image;
+    if (!image?.data || !image?.mime) return NextResponse.json({ error: "missing_image" }, { status: 400 });
+
+    const pctx = await getProfileContext();
+    if (!pctx.user) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+    const header = renderProfileHeader(pctx);
+
+    const genai = gemini();
+    const model = genai.getGenerativeModel({ model: "gemini-2.5-flash" });
+
+    const prompt = `
+You are a world-class Menu Scanner. Reply in English only.
+${header}
+Task:
+1) Read the menu from the image (Indian + global cuisines; ambiguous or fancy names included).
+2) Return JSON ONLY with keys: { picks[], alternates[], avoid[] }.
+   Each item: { name, reason, score, tags[], kcal?, protein_g?, carbs_g?, fat_g?, flags[] }.
+3) Picks/Alternates must respect the BPS profile and daily targets. If few picks, still produce alternates via sensible swaps.
+4) No debug dumps (no extracted lines). JSON only.`;
+
+    const parts = [
+      prompt,
+      { inlineData: { data: image.data, mimeType: image.mime } }
+    ];
+
+    const result = await model.generateContent(parts as any);
+    const text = result.response.text() || "{}";
+
+    // Ensure we return valid JSON (in case the model wraps code blocks)
+    const cleaned = text.trim().replace(/^```json\s*/i, "").replace(/```$/, "");
+    let parsed: any;
+    try { parsed = JSON.parse(cleaned); } catch {
+      parsed = { picks: [], alternates: [], avoid: [] };
+    }
+
+    // Guarantee shapes so UI never blanks
+    parsed.picks ||= [];
+    parsed.alternates ||= [];
+    parsed.avoid ||= [];
+
+    return NextResponse.json(parsed);
+  } catch (e: any) {
+    console.error("menu/scan error:", e);
+    return NextResponse.json({ error: e?.message || "server_error" }, { status: 500 });
+  }
+}

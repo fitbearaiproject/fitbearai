@@ -1,0 +1,254 @@
+﻿// src/app/menu-scan/page.tsx
+"use client";
+
+import { useEffect, useState } from "react";
+import { supabaseBrowser } from "@/lib/supabase/browser";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Separator } from "@/components/ui/separator";
+import { toast } from "sonner";
+
+type ScanItem = {
+  name: string;
+  protein?: string; // freeform tag like "high-protein"
+  tags: string[];
+  score: number;
+  reason: string;
+  kcal?: number;
+  protein_g?: number;
+  carbs_g?: number;
+  fat_g?: number;
+  flags?: string[];
+};
+
+type ScanOut = {
+  model: string;
+  prefs?: any;
+  results: {
+    picks: ScanItem[];
+    alternates: ScanItem[];
+    avoid: ScanItem[];
+  };
+};
+
+function fileToBase64(file: File): Promise<{ data: string; mime: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Failed to read file"));
+    reader.onload = () =>
+      resolve({ data: String(reader.result).split(",").pop() || "", mime: file.type || "image/jpeg" });
+    reader.readAsDataURL(file);
+  });
+}
+
+async function logMeal(dish: string) {
+  const res = await fetch("/api/meals/log", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ dish_name: dish, source: "menu" }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || "Failed to log");
+  }
+}
+
+function SuggestionItem({ item }: { item: ScanItem }) {
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+
+  return (
+    <div className="rounded-md border p-3">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="font-medium truncate">{item.name}</div>
+          <div className="text-xs text-muted-foreground mt-1">{item.reason}</div>
+
+          {(item.kcal != null || item.protein_g != null || item.carbs_g != null || item.fat_g != null) && (
+            <div className="text-xs text-muted-foreground mt-1">
+              {item.kcal != null ? `${item.kcal} kcal` : ""}{item.kcal != null && (item.protein_g != null || item.carbs_g != null || item.fat_g != null) ? " • " : ""}
+              {item.protein_g != null ? `Protein ${item.protein_g} g` : ""}{item.protein_g != null && (item.carbs_g != null || item.fat_g != null) ? " • " : ""}
+              {item.carbs_g != null ? `Carbohydrates ${item.carbs_g} g` : ""}{item.carbs_g != null && item.fat_g != null ? " • " : ""}
+              {item.fat_g != null ? `Fat ${item.fat_g} g` : ""}
+            </div>
+          )}
+
+          {Array.isArray(item.flags) && item.flags.length > 0 && (
+            <div className="mt-1 flex flex-wrap gap-1">
+              {item.flags.map((f, j) => (
+                <Badge key={j} variant="outline">{f}</Badge>
+              ))}
+            </div>
+          )}
+
+          {Array.isArray(item.tags) && item.tags.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1">
+              {item.tags.map((t, j) => (
+                <Badge key={j} variant="secondary">{t}</Badge>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <Badge variant="secondary">{item.protein || "—"}</Badge>
+          <Badge>score {item.score ?? 0}</Badge>
+          <Button
+            size="sm"
+            onClick={async () => {
+              try {
+                setSaving(true);
+                await logMeal(item.name);
+                setSaved(true);
+                toast.success("Logged to your diary");
+              } catch (e: any) {
+                toast.error(e?.message || "Failed to log");
+              } finally {
+                setSaving(false);
+              }
+            }}
+            disabled={saving || saved}
+            title={saved ? "Saved!" : "Log this dish"}
+          >
+            {saved ? "✔ Saved!" : (saving ? "Saving…" : "Log")}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function MenuScanPage() {
+  const sb = supabaseBrowser();
+  const [sessionOk, setSessionOk] = useState<boolean | null>(null);
+
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [out, setOut] = useState<ScanOut | null>(null);
+
+  useEffect(() => {
+    sb.auth.getSession().then(({ data }) => setSessionOk(Boolean(data.session)));
+  }, []);
+
+  function onPick(e: React.ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0] || null;
+    setFile(f);
+    setOut(null);
+    if (f) setPreview(URL.createObjectURL(f));
+    else setPreview(null);
+  }
+
+  async function scan() {
+    if (!file) {
+      toast.error("Please choose a menu image (jpg/png).");
+      return;
+    }
+    try {
+      setLoading(true);
+      const b64 = await fileToBase64(file);
+      const res = await fetch("/api/menu/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image: b64 }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Scan failed");
+
+      const parsed: any = typeof data === "string" ? JSON.parse(data) : data;
+      setOut(parsed as ScanOut);
+      toast.success("Menu scanned");
+    } catch (e: any) {
+      console.error(e);
+      toast.error(e?.message || "Something went wrong");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  if (sessionOk === false) {
+    return (
+      <div className="space-y-4">
+        <h2 className="text-xl font-semibold">Please log in</h2>
+        <a className="underline" href="/login">Go to Login</a>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <h1 className="text-2xl font-semibold">Menu Scanner</h1>
+      <p className="text-sm text-muted-foreground">
+        Upload a menu photo. We’ll scan it and suggest good options. Tap Log to save to your diary.
+      </p>
+
+      <Card className="w-full">
+        <CardHeader>
+          <CardTitle>Upload</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <input type="file" accept="image/*" onChange={onPick} className="block" />
+          {preview && <img src={preview} alt="Menu preview" className="max-h-72 rounded-md border" />}
+          <div className="flex gap-2">
+            <Button onClick={scan} disabled={loading || !file}>{loading ? "Scanning…" : "Scan Menu"}</Button>
+            <Button variant="secondary" onClick={() => { setFile(null); setPreview(null); setOut(null); }}>Reset</Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {out && (
+        <div className="space-y-6">
+          <div className="text-xs text-muted-foreground">
+            Model: {out.model}
+          </div>
+
+          <Card>
+            <CardHeader><CardTitle>Top Picks</CardTitle></CardHeader>
+            <CardContent className="space-y-3">
+              {out.results.picks.length === 0 && <div className="text-sm text-muted-foreground">No strong picks found.</div>}
+              {out.results.picks.map((p, i) => (<SuggestionItem key={i} item={p} />))}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader><CardTitle>Alternates</CardTitle></CardHeader>
+            <CardContent className="space-y-3">
+              {out.results.alternates.length === 0 && <div className="text-sm text-muted-foreground">No alternates found.</div>}
+              {out.results.alternates.map((p, i) => (<SuggestionItem key={i} item={p} />))}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader><CardTitle>To Avoid</CardTitle></CardHeader>
+            <CardContent className="space-y-3">
+              {out.results.avoid.length === 0 && <div className="text-sm text-muted-foreground">Nothing flagged.</div>}
+              {out.results.avoid.map((p, i) => (
+                <div key={i} className="rounded-md border p-3">
+                  <div className="flex items-center justify-between">
+                    <div className="font-medium">{p.name}</div>
+                    <Badge variant="destructive">flagged</Badge>
+                  </div>
+                  <div className="text-xs text-muted-foreground mt-1">{p.reason}</div>
+
+                  {(p.kcal != null || p.protein_g != null || p.carbs_g != null || p.fat_g != null) && (
+                    <div className="text-xs text-muted-foreground mt-1">
+                      {p.kcal != null ? `${p.kcal} kcal` : ""}{p.kcal != null && (p.protein_g != null || p.carbs_g != null || p.fat_g != null) ? " • " : ""}
+                      {p.protein_g != null ? `Protein ${p.protein_g} g` : ""}{p.protein_g != null && (p.carbs_g != null || p.fat_g != null) ? " • " : ""}
+                      {p.carbs_g != null ? `Carbohydrates ${p.carbs_g} g` : ""}{p.carbs_g != null && p.fat_g != null ? " • " : ""}
+                      {p.fat_g != null ? `Fat ${p.fat_g} g` : ""}
+                    </div>
+                  )}
+
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {p.tags.map((t, j) => <Badge key={j} variant="outline">{t}</Badge>)}
+                  </div>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}

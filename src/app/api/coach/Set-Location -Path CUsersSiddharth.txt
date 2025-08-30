@@ -1,0 +1,173 @@
+Set-Location -Path "C:\Users\Siddharth Arya\Documents\AI Projects\Fitbearapp\fitbear"
+
+@'
+// src/app/coach/page.tsx
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { supabaseBrowser } from "@/lib/supabase/browser";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Separator } from "@/components/ui/separator";
+import { toast } from "sonner";
+
+type Msg = { role: "user" | "assistant"; text: string };
+
+const MAX_TURNS = 20;
+const LS_KEY = "fitbear_coach_thread";
+
+const GREETING = `Hey! I’m Coach C — your Fitbear health head coach.
+I can help you:
+• plan simple meals & workouts
+• pick better options from a restaurant menu (or a photo)
+• estimate calories from a plate photo
+• hit protein/macros with Indian portions (katori, roti)
+• answer “what should I eat now?”, travel & fasting tweaks
+Ask me anything about nutrition, wellness or fitness.`;
+
+export default function CoachPage() {
+  const sb = supabaseBrowser();
+  const [sessionOk, setSessionOk] = useState<boolean | null>(null);
+  const [msgs, setMsgs] = useState<Msg[]>([
+    { role: "assistant", text: GREETING },
+  ]);
+  const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const [ready, setReady] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    async function init() {
+      const { data } = await sb.auth.getSession();
+      setSessionOk(Boolean(data.session));
+      try {
+        const raw = localStorage.getItem(LS_KEY);
+        if (raw) {
+          const parsed: Msg[] = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setMsgs(parsed);
+          }
+        }
+      } catch {}
+      setReady(true);
+    }
+    init();
+  }, []);
+
+  useEffect(() => {
+    listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" });
+  }, [msgs, sending]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify(msgs));
+    } catch {}
+  }, [msgs]);
+
+  if (!ready) return null;
+
+  if (sessionOk === false) {
+    return (
+      <div className="space-y-4">
+        <h2 className="text-xl font-semibold">Please log in</h2>
+        <a className="underline" href="/login">Go to Login</a>
+      </div>
+    );
+  }
+
+  async function send() {
+    const text = input.trim();
+    if (!text) return;
+    try {
+      setSending(true);
+      const next = [...msgs, { role: "user", text }];
+      setMsgs(next);
+      setInput("");
+
+      const history = next.slice(-MAX_TURNS);
+
+      const res = await fetch("/api/coach/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: text, history }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Failed to get reply");
+
+      setMsgs((m) => [...m, { role: "assistant", text: data.reply }]);
+    } catch (e: any) {
+      console.error(e);
+      toast.error(e.message || "Something went wrong");
+      setMsgs((m) => [...m, { role: "assistant", text: "Sorry, I couldn’t process that." }]);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      send();
+    }
+  }
+
+  function clearChat() {
+    const fresh: Msg[] = [{ role: "assistant", text: GREETING }];
+    setMsgs(fresh);
+    try { localStorage.setItem(LS_KEY, JSON.stringify(fresh)); } catch {}
+  }
+
+  return (
+    <div className="flex items-center justify-center">
+      <Card className="w-full max-w-2xl">
+        <CardHeader className="flex items-center justify-between">
+          <CardTitle>Coach C</CardTitle>
+          <Button variant="secondary" size="sm" onClick={clearChat}>Clear chat</Button>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div
+            ref={listRef}
+            className="h-[420px] overflow-y-auto rounded-md border p-3 bg-background"
+          >
+            {msgs.map((m, i) => (
+              <div key={i} className="mb-3">
+                <div className="text-xs text-muted-foreground mb-1">
+                  {m.role === "user" ? "You" : "Coach C"}
+                </div>
+                <div
+                  className={
+                    "whitespace-pre-wrap rounded-md px-3 py-2 " +
+                    (m.role === "user" ? "bg-primary/10" : "bg-muted")
+                  }
+                >
+                  {m.text}
+                </div>
+              </div>
+            ))}
+            {sending && <div className="text-sm text-muted-foreground">Thinking…</div>}
+          </div>
+
+          <Separator />
+
+          <div className="flex gap-2">
+            <Input
+              placeholder="Ask me anything — e.g., 'Kya khau abhi?'"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={onKeyDown}
+              disabled={sending}
+            />
+            <Button onClick={send} disabled={sending}>Send</Button>
+          </div>
+
+          <p className="text-xs text-muted-foreground">
+            General wellness guidance only; not medical advice. If you have severe symptoms,
+            please consult a qualified clinician.
+          </p>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+'@ | Set-Content -Path ".\src\app\coach\page.tsx" -Encoding utf8

@@ -1,0 +1,196 @@
+﻿// src/app/coach/page.tsx
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+
+type ChatMsg = { role: "user" | "assistant"; text: string };
+
+function scrubCoachText(raw: string): string {
+  let t = raw;
+
+  // remove fenced code blocks (```...```)
+  t = t.replace(/```[\s\S]*?```/g, " ");
+
+  // remove inline json-like blocks
+  t = t.replace(/json\s*\{[\s\S]*?\}\s*$/gi, " ");
+
+  // remove leftover braces lines that look like JSON
+  t = t.replace(/^\s*\{[\s\S]*?\}\s*$/gm, " ");
+
+  // strip markdown ** and __ and * bullets
+  t = t.replace(/\*\*/g, "").replace(/__+/g, "").replace(/^\s*[-*•]\s+/gm, "");
+
+  // collapse whitespace
+  t = t.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/[ \t]{2,}/g, " ").trim();
+
+  // enforce English characters only for TTS (don’t mutate what we show too aggressively)
+  // (keep punctuation & numbers)
+  return t;
+}
+
+export default function CoachPage() {
+  const [messages, setMessages] = useState<ChatMsg[]>([
+    {
+      role: "assistant",
+      text:
+        "Hi! I’m Coach C — your practical, Indian-first fitness buddy. Ask me anything about meals, protein targets, restaurant picks, or workouts.",
+    },
+  ]);
+  const [input, setInput] = useState("");
+  const [autoPlay, setAutoPlay] = useState<boolean>(() => {
+    const s = localStorage.getItem("coach_auto_play");
+    return s === null ? true : s === "1";
+  });
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const speakingRef = useRef(false);
+  const [recording, setRecording] = useState(false);
+  const mediaRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<BlobPart[]>([]);
+
+  useEffect(() => {
+    localStorage.setItem("coach_auto_play", autoPlay ? "1" : "0");
+  }, [autoPlay]);
+
+  // Speak helper (Deepgram via our API)
+  async function speak(text: string) {
+    try {
+      const cleaned = scrubCoachText(text);
+      const r = await fetch("/api/voice/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: cleaned }),
+      });
+      if (!r.ok) {
+        const err = await r.text().catch(() => "");
+        throw new Error("TTS failed" + (err ? `: ${err}` : ""));
+      }
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      if (!audioRef.current) audioRef.current = new Audio();
+      speakingRef.current = true;
+      audioRef.current.src = url;
+      audioRef.current.onended = () => (speakingRef.current = false);
+      await audioRef.current.play();
+    } catch (e: any) {
+      speakingRef.current = false;
+      console.error(e);
+      toast.error("TTS failed");
+    }
+  }
+
+  function stopAudio() {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+      speakingRef.current = false;
+    }
+  }
+
+  async function send() {
+    const text = input.trim();
+    if (!text) return;
+    setInput("");
+    setMessages((m) => [...m, { role: "user", text }]);
+
+    try {
+      const r = await fetch("/api/coach/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ q: text }),
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data?.error || "chat_failed");
+
+      // Always show clean English only
+      const display = scrubCoachText(data?.reply || "");
+      setMessages((m) => {
+        const next = [...m, { role: "assistant", text: display }];
+        // auto-speak immediately after state update
+        if (autoPlay && display) {
+          // speak right away (no setTimeout)
+          speak(display);
+        }
+        return next;
+      });
+    } catch (e: any) {
+      console.error(e);
+      toast.error(e?.message || "Something went wrong");
+    }
+  }
+
+  // STT: record -> send to /api/voice/stt (Deepgram Nova-3, language=multi)
+  async function toggleMic() {
+    try {
+      if (recording) {
+        mediaRef.current?.stop();
+        setRecording(false);
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mr = new MediaRecorder(stream, { mimeType: "audio/webm" });
+      mediaRef.current = mr;
+      chunksRef.current = [];
+      mr.ondataavailable = (e) => chunksRef.current.push(e.data);
+      mr.onstop = async () => {
+        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+        const form = new FormData();
+        form.append("audio", blob, "mic.webm");
+        const r = await fetch("/api/voice/stt", { method: "POST", body: form });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j?.error || "stt_failed");
+        setInput((prev) => (prev ? prev + " " : "") + (j.text || ""));
+      };
+      mr.start();
+      setRecording(true);
+    } catch (e: any) {
+      console.error(e);
+      toast.error(e?.message || "Mic error");
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <img src="/coach-avatar.jpg" alt="Coach C" className="h-10 w-10 rounded-full border" />
+          <div className="text-lg font-semibold">Coach C</div>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant={autoPlay ? "default" : "secondary"} onClick={() => setAutoPlay((v) => !v)}>
+            Auto-Play: {autoPlay ? "ON" : "OFF"}
+          </Button>
+          <Button variant={recording ? "destructive" : "secondary"} onClick={toggleMic}>
+            {recording ? "Stop Mic" : "Mic"}
+          </Button>
+          <Button variant="secondary" onClick={stopAudio}>Stop</Button>
+        </div>
+      </div>
+
+      <div className="rounded-lg border bg-card">
+        <div className="p-3 space-y-3 max-h-[60vh] overflow-auto">
+          {messages.map((m, i) => (
+            <div key={i} className={`rounded-md px-3 py-2 ${m.role === "assistant" ? "bg-muted" : "bg-transparent"}`}>
+              {m.text}
+            </div>
+          ))}
+        </div>
+        <div className="p-3 flex items-center gap-2">
+          <input
+            className="flex-1 rounded-md border px-3 py-2"
+            placeholder='Ask me anything — e.g., "What can I eat out?"'
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") send(); }}
+          />
+          <Button onClick={send}>Send</Button>
+        </div>
+      </div>
+
+      <div className="text-xs text-muted-foreground">
+        Wellness guidance only; not medical advice. For severe symptoms, please consult a clinician.
+      </div>
+    </div>
+  );
+}
